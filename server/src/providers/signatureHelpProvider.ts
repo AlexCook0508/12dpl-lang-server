@@ -240,36 +240,43 @@ export function registerSignatureHelpProvider(opts: {
 			const { name, argIndex } = ctx;
 			const signatures: SignatureInformation[] = [];
 
-			// ── 1. Document functions ─────────────────────────────────────────
+			/**
+			 * Collect signatures from all available sources.
+			 *
+			 * A function name may exist in the current document, an included file,
+			 * and the built-in prototypes. These are independent sources of overloads,
+			 * so finding a function in one source must not prevent checking the others.
+			 */
+
+			// 1. Document functions
 			const symbolTable = documentService.getSymbolTable(params.textDocument.uri);
 			if (symbolTable) {
-				const views = documentService.getDerivedViews(params.textDocument.uri);
-				const docFuncs = views?.allFunctions.get(name) ?? [];
-				for (const decl of docFuncs) {
-					if (decl.kind === 'function') {
-						signatures.push(buildSignatureFromDeclaration(decl));
+					const views = documentService.getDerivedViews(params.textDocument.uri);
+					const docFuncs = views?.allFunctions.get(name) ?? [];
+
+					for (const decl of docFuncs) {
+							if (decl.kind === 'function') {
+									signatures.push(buildSignatureFromDeclaration(decl));
+							}
 					}
-				}
 			}
 
-			// ── 2. Include functions ──────────────────────────────────────────
-			if (signatures.length === 0) {
-				const includeSymbols = await includeService.getIncludeSymbols(params.textDocument.uri);
-				const incFuncs = includeSymbols.functions.get(name) ?? [];
-				for (const decl of incFuncs) {
+			// 2. Include functions
+			const includeSymbols = await includeService.getIncludeSymbols(params.textDocument.uri);
+			const incFuncs = includeSymbols.functions.get(name) ?? [];
+
+			for (const decl of incFuncs) {
 					if (decl.kind === 'function') {
-						signatures.push(buildSignatureFromDeclaration(decl));
+							signatures.push(buildSignatureFromDeclaration(decl));
 					}
-				}
 			}
 
-			// ── 3. Built-in prototypes ────────────────────────────────────────
-			if (signatures.length === 0) {
-				await prototypeService.ready;
-				const overloads = prototypeService.getPrototypes(name);
-				for (const func of overloads) {
+			// 3. Built-in prototypes
+			await prototypeService.ready;
+			const overloads = prototypeService.getPrototypes(name);
+
+			for (const func of overloads) {
 					signatures.push(buildSignatureFromPrototype(func, prototypeService));
-				}
 			}
 
 			if (signatures.length === 0) return null;
