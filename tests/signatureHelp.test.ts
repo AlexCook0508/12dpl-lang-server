@@ -6,6 +6,7 @@ import { parse } from '../server/src/core/parsePipeline';
 import { collectSymbolTable, deriveViews } from '../server/src/core/symbolCollector';
 import { getCallContext } from '../server/src/providers/signatureHelpProvider';
 import { getExpectedParamTypes } from '../server/src/providers/completionProvider';
+import { registerSignatureHelpProvider } from '../server/src/providers/signatureHelpProvider';
 
 // ─── getCallContext tests ────────────────────────────────────────────────────
 
@@ -229,6 +230,191 @@ describe('PrototypeService signature data', () => {
 		expect(doc).toContain('```');
 	});
 });
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Registered Signature Help provider tests
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('registered signature help provider', () => {
+        const uri = 'file:///test.4dm';
+
+        /**
+         * Creates a minimal function declaration representing an include
+         * function. The signature builder only needs these properties.
+         */
+        function makeIncludeFunction(
+                name: string,
+                signature: string,
+                params: Array<{ name: string; type: string }>
+        ): any {
+                return {
+                        kind: 'function',
+                        name,
+                        signature,
+                        params,
+                };
+        }
+
+        /**
+         * Registers the real Signature Help provider using lightweight
+         * service mocks, then invokes its registered callback.
+         *
+         * This exercises the actual provider resolution logic without
+         * starting a language server or accessing the filesystem.
+         */
+        async function getSignatures(
+                source: string,
+                includeFunctions: Map<string, any[]> = new Map(),
+                prototypeFunctions: any[] = []
+        ) {
+                const parsed = parse(source);
+                const symbolTable = collectSymbolTable(parsed, source);
+                const views = deriveViews(symbolTable.root);
+
+				// Minimal in-memory document implementing the methods used by
+				// the Signature Help provider.
+				const document = {
+						getText: () => source,
+
+						// The test places the cursor at the end of the source text.
+						offsetAt: () => source.length,
+				};
+
+                const documentService = {
+                        getSymbolTable: () => symbolTable,
+                        getDerivedViews: () => views,
+                };
+
+                const includeService = {
+                        getIncludeSymbols: async () => ({
+                                functions: includeFunctions,
+                                variables: new Map(),
+                        }),
+                };
+
+                const prototypeService = {
+                        ready: Promise.resolve(),
+                        getPrototypes: (name: string) =>
+                                prototypeFunctions.filter(func => func.name === name),
+                        generateDocumentation: () => 'Test built-in documentation',
+                };
+
+                // Capture the callback registered by the real provider.
+                let signatureHelpHandler: ((params: any) => Promise<any>) | undefined;
+
+                const connection = {
+                        onSignatureHelp: (handler: (params: any) => Promise<any>) => {
+                                signatureHelpHandler = handler;
+                        },
+                        console: {
+                                error: (message: string) => {
+                                        throw new Error(message);
+                                },
+                        },
+                };
+
+                const documents = {
+                        get: (documentUri: string) =>
+                                documentUri === uri ? document : undefined,
+                };
+
+                registerSignatureHelpProvider({
+                        connection: connection as any,
+                        documents: documents as any,
+                        documentService: documentService as any,
+                        includeService: includeService as any,
+                        prototypeService: prototypeService as any,
+                });
+
+                if (!signatureHelpHandler) {
+                        throw new Error('Signature Help handler was not registered');
+                }
+
+				const params = {
+						textDocument: { uri },
+
+						// Cursor position is at the end of the source text.
+						position: { line: 0, character: source.length },
+				};
+
+                return signatureHelpHandler(params);
+        }
+
+        test('combines document and built-in overloads for the same function', async () => {
+                const source = `
+void shared(Integer local) {}
+shared(`;
+
+                const prototypeFunctions = [
+                        {
+                                id: 1,
+                                name: 'shared',
+                                returnType: 'void',
+                                parameters: [{ name: 'builtin', type: 'Text' }],
+                                description: 'Built-in test function',
+                        },
+                ];
+
+                const result = await getSignatures(
+                        source,
+                        new Map(),
+                        prototypeFunctions
+                );
+
+                expect(result).not.toBeNull();
+
+                const labels = result!.signatures.map((s: any) => s.label);
+
+                expect(labels).toContain('void shared(Integer local)');
+                expect(labels).toContain('void shared(Text builtin)');
+                expect(labels.length).toBe(2);
+        });
+
+        test('combines include and built-in overloads for the same function', async () => {
+                const source = `
+void unrelated() {}
+shared(`;
+
+                const includeFunctions = new Map([
+                        [
+                                'shared',
+                                [
+                                        makeIncludeFunction(
+                                                'shared',
+                                                'void shared(Real included)',
+                                                [{ name: 'included', type: 'Real' }]
+                                        ),
+                                ],
+                        ],
+                ]);
+
+                const prototypeFunctions = [
+                        {
+                                id: 2,
+                                name: 'shared',
+                                returnType: 'void',
+                                parameters: [{ name: 'builtin', type: 'Text' }],
+                                description: 'Built-in test function',
+                        },
+                ];
+
+                const result = await getSignatures(
+                        source,
+                        includeFunctions,
+                        prototypeFunctions
+                );
+
+                expect(result).not.toBeNull();
+
+                const labels = result!.signatures.map((s: any) => s.label);
+
+                expect(labels).toContain('void shared(Real included)');
+                expect(labels).toContain('void shared(Text builtin)');
+                expect(labels.length).toBe(2);
+        });
+});
+
 
 // ─── getExpectedParamTypes tests ─────────────────────────────────────────────
 
