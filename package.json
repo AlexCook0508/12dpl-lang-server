@@ -9,7 +9,7 @@
 	],
 	"license": "MIT",
 	"displayName": "12dPL Language",
-	"version": "1.6.0",
+	"version": "1.7.0",
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/ben-nightworks/12dpl-lang-server"
@@ -41,6 +41,26 @@
 				"command": "12dpl.compileWithFlags",
 				"title": "12dPL: Compile Current File (Select Flags)",
 				"icon": "$(gear)"
+			},
+			{
+				"command": "12dpl.setCompileTarget",
+				"title": "12dPL: Set as Compile Target",
+				"icon": "$(pin)"
+			},
+			{
+				"command": "12dpl.clearCompileTarget",
+				"title": "12dPL: Clear Compile Target",
+				"icon": "$(pinned)"
+			},
+			{
+				"command": "12dpl.copyMcpServerConfig",
+				"title": "12dPL: Copy MCP Server Configuration"
+			}
+		],
+		"mcpServerDefinitionProviders": [
+			{
+				"id": "12dpl.macroAssistant",
+				"label": "12dPL Macro Assistant"
 			}
 		],
 		"menus": {
@@ -52,27 +72,43 @@
 				{
 					"command": "12dpl.compileWithFlags",
 					"when": "resourceExtname == .4dm"
+				},
+				{
+					"command": "12dpl.setCompileTarget",
+					"when": "resourceExtname == .4dm"
+				},
+				{
+					"command": "12dpl.clearCompileTarget",
+					"when": "12dpl.hasCompileTarget && (resourceExtname == .4dm || resourceExtname == .h)"
 				}
 			],
 			"editor/context": [
 				{
 					"command": "12dpl.compile",
-					"when": "resourceExtname == .4dm"
+					"when": "resourceExtname == .4dm || (12dpl.hasCompileTarget && resourceExtname == .h)"
 				},
 				{
 					"command": "12dpl.compileWithFlags",
+					"when": "resourceExtname == .4dm || (12dpl.hasCompileTarget && resourceExtname == .h)"
+				},
+				{
+					"command": "12dpl.setCompileTarget",
 					"when": "resourceExtname == .4dm"
+				},
+				{
+					"command": "12dpl.clearCompileTarget",
+					"when": "12dpl.hasCompileTarget && (resourceExtname == .4dm || resourceExtname == .h)"
 				}
 			],
 			"editor/title": [
 				{
 					"command": "12dpl.compile",
-					"when": "resourceExtname == .4dm",
+					"when": "resourceExtname == .4dm || (12dpl.hasCompileTarget && resourceExtname == .h)",
 					"group": "navigation"
 				},
 				{
 					"command": "12dpl.compileWithFlags",
-					"when": "resourceExtname == .4dm",
+					"when": "resourceExtname == .4dm || (12dpl.hasCompileTarget && resourceExtname == .h)",
 					"group": "navigation"
 				}
 			]
@@ -198,7 +234,11 @@
 					"scope": "resource",
 					"type": "string",
 					"default": "editor",
-					"enum": ["editor", "spaces", "tabs"],
+					"enum": [
+						"editor",
+						"spaces",
+						"tabs"
+					],
 					"enumDescriptions": [
 						"Use the editor.insertSpaces setting to decide (default).",
 						"Always indent with spaces, replacing any existing tab indentation.",
@@ -216,7 +256,11 @@
 					"scope": "resource",
 					"type": "string",
 					"default": "preserve",
-					"enum": ["preserve", "same-line", "new-line"],
+					"enum": [
+						"preserve",
+						"same-line",
+						"new-line"
+					],
 					"enumDescriptions": [
 						"Do not modify brace positions (default).",
 						"Place opening braces at the end of the preceding statement line (K&R style).",
@@ -230,11 +274,32 @@
 					"default": 100,
 					"description": "Maximum line length before the formatter inserts a line break at the nearest safe point (after a comma or logical operator). Set to 0 to disable (default)."
 				},
+				"12dpl.mcp.enabled": {
+					"scope": "window",
+					"type": "boolean",
+					"default": true,
+					"description": "Offer the 12dPL Macro Assistant MCP server to chat in VS Code (requires VS Code 1.101 or later). It gives agents the macro-writing guides, function lookup, validation, cc4d compiling and project scaffolding."
+				},
+				"12dpl.mcp.knowledgePaths": {
+					"scope": "window",
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"description": "Extra folders for the 12dPL Macro Assistant to learn from, such as a MacroProgramming workspace. Markdown files become searchable docs (a root CLAUDE.md and docs/*.md replace the bundled copies) and .4dm/.h files become example macros. Folders containing a package.json are skipped. Supports ${workspaceFolder} and ${userHome}."
+				},
 				"langServer.maxNumberOfProblems": {
 					"scope": "resource",
 					"type": "number",
 					"default": 100,
 					"description": "Controls the maximum number of problems produced by the server."
+				},
+				"12dpl.diagnostics.dynamicArrayNullReminder": {
+					"scope": "resource",
+					"type": "boolean",
+					"default": true,
+					"description": "Show a reminder when a used dynamic array is not passed to Null() when it is no longer needed."
 				},
 				"langServer.trace.server": {
 					"scope": "window",
@@ -278,7 +343,7 @@
 		"build": "bun run compile",
 		"compile": "bun x tsc -b && bun server/copy-resources.js",
 		"watch": "bun x tsc -b -w",
-		"lint": "eslint ./client/src ./server/src --ext .ts,.tsx",
+		"lint": "eslint ./client/src ./server/src",
 		"postinstall": "cd client && bun install && cd ../server && bun install && cd ..",
 		"test": "bun test tests",
 		"test:unit": "bun test tests",
@@ -288,13 +353,27 @@
 	},
 	"bundledDependencies": [],
 	"devDependencies": {
-		"@types/node": "latest",
-		"@typescript-eslint/eslint-plugin": "latest",
-		"@typescript-eslint/parser": "latest",
-		"@vscode/vsce": "latest",
-		"bun-types": "^1.3.11",
-		"esbuild": "^0.28.0",
-		"eslint": "latest",
-		"typescript": "latest"
+		"@eslint/js": "^10.0.1",
+		"@types/node": "^26.1.1",
+		"@typescript-eslint/eslint-plugin": "^8.63.0",
+		"@typescript-eslint/parser": "^8.63.0",
+		"@vscode/vsce": "^3.9.2",
+		"bun-types": "^1.3.14",
+		"esbuild": "^0.28.1",
+		"eslint": "^10.6.0",
+		"typescript": "^6.0.2"
+	},
+	"overrides": {
+		"fast-uri": "^3.1.3",
+		"form-data": "^4.0.6",
+		"js-yaml": "^4.3.0",
+		"linkify-it": "^5.0.2",
+		"lodash": "^4.18.1",
+		"markdown-it": "^14.3.0",
+		"qs": "^6.15.3",
+		"tmp": "^0.2.6",
+		"underscore": "^1.13.8",
+		"undici": "^7.18.2",
+		"uuid": "^11.1.1"
 	}
 }

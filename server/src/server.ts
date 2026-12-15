@@ -69,8 +69,9 @@ async function getIncludeDirs(uri: string): Promise<string[]> {
 					? fileUriToFsPath(matchingFolder.uri) ?? undefined
 					: matchingFolder.uri;
 			}
-			if (!workspaceFolderPath) {
-				const folderUri = workspaceFolders[0].uri;
+			const firstFolder = workspaceFolders[0];
+			if (!workspaceFolderPath && firstFolder) {
+				const folderUri = firstFolder.uri;
 				workspaceFolderPath = folderUri.startsWith('file://')
 					? fileUriToFsPath(folderUri) ?? undefined
 					: folderUri;
@@ -78,8 +79,8 @@ async function getIncludeDirs(uri: string): Promise<string[]> {
 		}
 
 		includeDirs = includeDirs.map((p: string) => resolvePathVariables(p, {
-			workspaceFolderPath,
-			fileFsPath: docFsPath ?? undefined,
+			...(workspaceFolderPath !== undefined ? { workspaceFolderPath } : {}),
+			...(docFsPath != null ? { fileFsPath: docFsPath } : {}),
 			cwd: process.cwd()
 		}));
 	} catch {
@@ -89,7 +90,23 @@ async function getIncludeDirs(uri: string): Promise<string[]> {
 }
 
 const includeService = new IncludeService(documentService, documents, getIncludeDirs);
-const diagnosticService = new DiagnosticService(documentService, includeService, prototypeService);
+const diagnosticService = new DiagnosticService(
+    documentService,
+    includeService,
+    prototypeService,
+
+    // Read the setting for the specific document being validated.
+    async (uri: string): Promise<boolean> => {
+        const config: any = await connection.workspace.getConfiguration({
+            scopeUri: uri,
+            section: '12dpl'
+        });
+
+        // Only disable the reminder when the setting is explicitly false.
+        // If the setting is missing, use true as the default.
+        return config?.diagnostics?.dynamicArrayNullReminder !== false;
+    }
+);
 const symbolResolver = new SymbolResolver(documentService, includeService, prototypeService);
 
 // ─── Capability negotiation ─────────────────────────────────────────────────
@@ -157,17 +174,11 @@ interface ServerSettings {
 	maxNumberOfProblems: number;
 }
 
-const defaultSettings: ServerSettings = { maxNumberOfProblems: 1000 };
-let globalSettings: ServerSettings = defaultSettings;
 const documentSettings: Map<string, Thenable<ServerSettings>> = new Map();
 
-connection.onDidChangeConfiguration(change => {
+connection.onDidChangeConfiguration(() => {
 	if (hasConfigurationCapability) {
 		documentSettings.clear();
-	} else {
-		globalSettings = <ServerSettings>(
-			(change.settings.langServer || defaultSettings)
-		);
 	}
 });
 

@@ -20,16 +20,35 @@ import { validateVariableRedeclarations,
 	validateArraySize,
 	validateControlFlow,
 	validateAssignmentTypes,
-	validateLogicalConditions} from '../core/validators';
-import type { FunctionSignatureMap, OverloadReturnType } from '../core/validators';
+	validateLogicalConditions,
+	validateDynamicArrayNull,
+	validateUnusedVariables} from '../core/validators';
+import type {
+        FunctionSignatureMap,
+        FunctionOverloadReturnMap,
+        OverloadReturnType
+} from '../core/validators';
 import type { KnownSymbols, ParameterSymbolInfo } from '../core/types';
 
 export class DiagnosticService {
-	constructor(
-		private readonly documentService: DocumentService,
-		private readonly includeService: IncludeService,
-		private readonly prototypeService: PrototypeService
-	) {}
+    constructor(
+        private readonly documentService: DocumentService,
+        private readonly includeService: IncludeService,
+        private readonly prototypeService: PrototypeService,
+
+        /**
+         * Determines whether the dynamic array Null() reminder should be shown.
+         *
+         * The callback receives the document URI so that resource-specific
+         * VS Code settings can be respected.
+         *
+         * Defaults to true so the reminder remains enabled unless explicitly
+         * disabled through configuration.
+         */
+        private readonly showDynamicArrayNullReminder: (
+            uri: string
+        ) => boolean | Promise<boolean> = () => true
+    ) {}
 
 	/** Returns all diagnostics for a document. Single entry point. */
 	async validate(uri: string): Promise<Diagnostic[]> {
@@ -99,10 +118,15 @@ export class DiagnosticService {
 			const functionSignatures = await this.buildFunctionSignatures(uri);
 			const functionReturnTypes = await this.buildFunctionReturnTypes(uri);
 			const simpleReturnTypes = this.flattenReturnTypes(functionReturnTypes);
+
+			// Build overload-aware return signatures for nested function-call resolution.
+			const overloadReturnTypes = await this.buildFunctionOverloadReturnTypes(uri);
+
 			const argDiagnostics = validateFunctionArguments(
-				parseResult.tree,
-				functionSignatures,
-				simpleReturnTypes
+					parseResult.tree,
+					functionSignatures,
+					simpleReturnTypes,
+					overloadReturnTypes
 			);
 			diagnostics.push(...argDiagnostics);
 
@@ -132,6 +156,29 @@ export class DiagnosticService {
 			// 3j. Logical condition validation (issue #101)
 			const logicalConditionDiagnostics = validateLogicalConditions(parseResult.tree);
 			diagnostics.push(...logicalConditionDiagnostics);
+
+			// 3k. Dynamic array Null reminder (issue #107)
+			//
+			// Only run this diagnostic when the corresponding configuration
+			// setting is enabled.
+			//
+			// The setting defaults to true, but users can disable it through
+			// VS Code settings.
+			if (await this.showDynamicArrayNullReminder(uri)) {
+				const dynamicArrayNullDiagnostics = validateDynamicArrayNull(
+					parseResult.tree,
+					parseResult.conditionalLines
+				);
+
+				diagnostics.push(...dynamicArrayNullDiagnostics);
+			}
+
+			// 3l. Unused local variable detection
+			const unusedVariableDiagnostics = validateUnusedVariables(
+				parseResult.tree,
+				parseResult.conditionalLines
+			);
+			diagnostics.push(...unusedVariableDiagnostics);
 		}
 
 		return diagnostics;
@@ -194,8 +241,8 @@ export class DiagnosticService {
 		for (const [name, overloads] of overloadMap) {
 			if (overloads.length > 0) {
 				// Prefer a non-void overload if one exists
-				const nonVoid = overloads.find(o => o.returnType !== 'void');
-				result.set(name, nonVoid ? nonVoid.returnType : overloads[0].returnType);
+				const nonVoid = overloads.find(o => o.returnType !== 'void') ?? overloads[0];
+				if (nonVoid) result.set(name, nonVoid.returnType);
 			}
 		}
 		return result;
@@ -287,5 +334,106 @@ export class DiagnosticService {
 			}
 		}
 		return signatures;
+	}
+
+	/**
+	 * Builds overload-aware return signatures for nested function-call
+	 * argument resolution.
+	 *
+	 * Unlike buildFunctionReturnTypes(), this method retains the complete
+	 * parameter definitions alongside each return type. This allows the
+	 * argument validator to identify the correct overload when multiple
+	 * overloads have the same parameter count but different parameter types.
+	 *
+	 * Sources:
+	 * - Built-in function prototypes.
+	 * - Functions declared in the current document.
+	 * - Functions declared in included files.
+	 *
+	 * @param uri - URI of the document being validated.
+	 * @returns Function names mapped to their parameter and return signatures.
+	 */
+	private async buildFunctionOverloadReturnTypes(
+			uri: string
+	): Promise<FunctionOverloadReturnMap> {
+			const signatures: FunctionOverloadReturnMap = new Map();
+
+			/**
+			 * Adds one complete function overload to the map.
+			 */
+			const addOverload = (
+					name: string,
+					parameters: ParameterSymbolInfo[],
+					returnType: string
+			): void => {
+					const existing = signatures.get(name) ?? [];
+
+					existing.push({
+							parameters,
+							returnType
+					});
+
+					signatures.set(name, existing);
+			};
+
+			// Built-in function prototypes.
+			for (const name of this.prototypeService.getAllNames()) {
+					const overloads = this.prototypeService.getPrototypes(name);
+
+					for (const overload of overloads) {
+							addOverload(
+									name,
+									overload.parameters.map(parameter => ({
+											name: parameter.name,
+											type: parameter.type,
+											byRef: false,
+											isArray: false
+									})),
+									overload.returnType
+							);
+					}
+			}
+
+			// Functions declared in the current document.
+			const docViews = this.documentService.getDerivedViews(uri);
+
+			if (docViews) {
+					for (const [name, declarations] of docViews.allFunctions) {
+							for (const declaration of declarations) {
+									if (declaration.returnType) {
+											addOverload(
+													name,
+													declaration.params ?? [],
+													declaration.returnType
+											);
+									}
+							}
+					}
+			}
+
+			// Functions declared in included files.
+			const includeFiles = await this.includeService.getIncludeFiles(uri);
+
+			for (const includeFsPath of includeFiles) {
+					const views = this.documentService.getDerivedViewsForFsPath(
+							includeFsPath
+					);
+
+					if (views) {
+							for (const [name, declarations] of views.exportedFunctions) {
+									for (const declaration of declarations) {
+											if (declaration.returnType) {
+													addOverload(
+															name,
+															declaration.params ?? [],
+															declaration.returnType
+													);
+											}
+									}
+							}
+					}
+			}
+
+			return signatures;
 	}
 }

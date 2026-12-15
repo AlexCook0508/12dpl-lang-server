@@ -19,8 +19,14 @@ export { validateUndeclaredIdentifiers } from './validation.UndeclaredSymbols';
 export { validateReturnStatements } from './validation.ReturnValue';
 export { validateVoidFunctionReturnValues, type OverloadReturnType } from './validation.VoidReturnValue';
 export { validateFunctionArguments } from './validation.FunctionArguments';
-export type { FunctionSignatureMap } from './validation.FunctionArguments';
+export type {
+        FunctionSignatureMap,
+        FunctionOverloadReturnMap,
+        FunctionOverloadReturnSignature
+} from './validation.FunctionArguments';
 export { validateArraySize } from './validation.ArraySize';
 export { validateControlFlow } from './validation.ControlFlow';
 export { validateAssignmentTypes } from './validation.AssignmentType';
 export { validateLogicalConditions } from './validation.LogicalCondition';
+export { validateDynamicArrayNull } from './validation.DynamicArrayNull';
+export { validateUnusedVariables } from './validation.UnusedVariable';
